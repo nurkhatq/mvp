@@ -1,0 +1,122 @@
+
+services:
+  # PostgreSQL
+  postgres:
+    image: postgres:15-alpine
+    container_name: samga_postgres
+    environment:
+      POSTGRES_USER: samga
+      POSTGRES_PASSWORD: samga_secret_2025
+      POSTGRES_DB: samga_education
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./docker/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql
+    networks:
+      - samga_network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U samga"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # Redis
+  redis:
+    image: redis:7-alpine
+    container_name: samga_redis
+    command: redis-server --appendonly yes --requirepass redis_secret_2025
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - samga_network
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "redis_secret_2025", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  # Backend (FastAPI)
+  backend:
+    build: ./backend
+    container_name: samga_backend
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: postgresql://samga:samga_secret_2025@postgres:5432/samga_education
+      REDIS_URL: redis://:redis_secret_2025@redis:6379/0
+      SECRET_KEY: samga_super_secret_key_2025_change_in_production
+      ALGORITHM: HS256
+      ACCESS_TOKEN_EXPIRE_MINUTES: 30
+    volumes:
+      - ./backend:/app
+      - ./backend/uploads:/app/uploads
+      - D:/mvp/platform_data_v2:/app/platform_data
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - samga_network
+
+  # Celery Worker
+  celery_worker:
+    build: ./backend
+    container_name: samga_celery_worker
+    command: celery -A app.celery_app worker --loglevel=info
+    environment:
+      DATABASE_URL: postgresql://samga:samga_secret_2025@postgres:5432/samga_education
+      REDIS_URL: redis://:redis_secret_2025@redis:6379/0
+    volumes:
+      - ./backend:/app
+      - ./backend/uploads:/app/uploads
+    depends_on:
+      - redis
+      - postgres
+    networks:
+      - samga_network
+
+  # Frontend (Next.js)
+  frontend:
+    build: ./frontend
+    container_name: samga_frontend
+    command: npm run dev
+    ports:
+      - "3000:3000"
+    environment:
+      NEXT_PUBLIC_API_URL: http://localhost:8000
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+      - /app/.next
+    depends_on:
+      - backend
+    networks:
+      - samga_network
+
+  # Nginx
+  nginx:
+    image: nginx:alpine
+    container_name: samga_nginx
+    ports:
+      - "80:80"
+    volumes:
+      - ./docker/nginx/nginx.conf:/etc/nginx/nginx.conf
+      - ./docker/nginx/default.conf:/etc/nginx/conf.d/default.conf
+    depends_on:
+      - frontend
+      - backend
+    networks:
+      - samga_network
+
+volumes:
+  postgres_data:
+  redis_data:
+
+networks:
+  samga_network:
+    driver: bridge
